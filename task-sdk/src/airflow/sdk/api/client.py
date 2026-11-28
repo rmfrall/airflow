@@ -683,6 +683,11 @@ class XComOperations:
         result: its value, or for a mapped task the values of all its
         instances, as a slice response. A mapped task with no values, or one
         read with *include_prior_dates*, reads as not found.
+
+        A read the server rejects with 410, because the calling task's attempt
+        has been archived, also reads as not found: the supervisor terminates
+        the process on the next heartbeat, and a pull in the meantime must not
+        raise on the task's call site.
         """
         params: dict[str, str | int] = {}
         if previous_iteration:
@@ -694,6 +699,17 @@ class XComOperations:
         try:
             resp = self.client.get(_path("xcoms", dag_id, run_id, task_id, tail=key), params=params)
         except ServerResponseError as e:
+            if e.response.status_code == HTTPStatus.GONE:
+                log.warning(
+                    "XCom read rejected because the task attempt has been archived",
+                    dag_id=dag_id,
+                    run_id=run_id,
+                    task_id=task_id,
+                    key=key,
+                    map_index=map_index,
+                    detail=e.detail,
+                )
+                return XComResponse(key=key, value=None)
             if e.response.status_code != HTTPStatus.NOT_FOUND:
                 raise
             mapped = self._get_mapped_slice_or_none(

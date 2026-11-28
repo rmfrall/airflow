@@ -1470,6 +1470,42 @@ class TestXCOMOperations:
 
         assert result == XComResponse(key="key", value=None)
 
+    def test_xcom_get_410_archived_attempt_returns_none_value(self):
+        # Since API version 2026.10.30 the server answers an XCom read from an archived
+        # attempt with 410 instead of 404. The pull should read as not found (so that
+        # ``xcom_pull`` returns its default) rather than raise at the task's call site.
+        requests = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            requests.append(request)
+            if request.url.path == "/xcoms/dag_id/run_id/task_id/key":
+                return httpx2.Response(
+                    status_code=410,
+                    json={
+                        "detail": {
+                            "reason": "not_found",
+                            "message": (
+                                "Task Instance not found in the working set; its attempt has been archived"
+                            ),
+                        }
+                    },
+                )
+            return httpx2.Response(status_code=400, json={"detail": "Bad Request"})
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        result = client.xcoms.get(
+            dag_id="dag_id",
+            run_id="run_id",
+            task_id="task_id",
+            key="key",
+        )
+
+        assert result == XComResponse(key="key", value=None)
+        # The 410 must not fall through to the not-found slice fallback either.
+        assert len(requests) == 1
+        assert requests[0].url.path == "/xcoms/dag_id/run_id/task_id/key"
+
     def test_xcom_get_sequence_item_404_returns_not_found_error(self):
         def handle_request(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/xcoms/dag_id/run_id/task_id/key/item/2":
